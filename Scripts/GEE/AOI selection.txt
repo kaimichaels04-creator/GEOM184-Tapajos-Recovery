@@ -1,0 +1,191 @@
+// AUTOMATICALLY GENERATED: imported vars from saved link.
+var CONVERT_TO_IMPORT = (
+[{"type":"geometry","name":"candidateAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98426288508324,-2.9981789837509067],[-54.93164867304711,-2.9981789837509067],[-54.93508190058617,-2.9649217572418776],[-54.9338802709475,-2.9570358760562057],[-54.98374790095238,-2.9560929952024546]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#d63000","mode":"Geometry","shown":true,"locked":false}},{"type":"geometry","name":"controlAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98350866959056,-2.9520109218328128],[-54.932267748570055,-2.9505537353995517],[-54.92574461624584,-2.921323887703293],[-54.98350866959056,-2.9220953597698274]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#98ff00","mode":"Geometry","shown":true,"locked":false}}])
+
+// AUTOMATICALLY GENERATED: location from saved link.
+Map.setCenter(264.8, 34.8, 4)
+
+// Load protected area boundaries
+var protectedAreas = ee.FeatureCollection(
+    'WCMC/WDPA/current/polygons');
+
+// Select Tapajos National Forest
+var forest = protectedAreas.filter(
+    ee.Filter.eq('NAME', 'Floresta Nacional Do Tapajós'));
+
+// Define study area
+var roi = forest.geometry();
+
+
+// Display forest boundary
+Map.centerObject(roi, 9);
+
+Map.addLayer(forest.style({
+    color: 'yellow',
+    fillColor: '00000000',
+    width: 2
+}), {}, 'Tapajos National Forest');
+
+// Check study area
+print('Number of areas:', forest.size());
+print('Forest area (ha):', roi.area(1).divide(10000));
+
+// Load Landsat 8 surface reflectance imagery
+var landsat = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
+    .filterBounds(roi)
+    .filterDate('2015-01-01', '2017-01-01')
+    .filter(ee.Filter.lt('CLOUD_COVER', 30));
+
+// Check available images
+print('Available Landsat images:', landsat.size());
+print('Landsat collection:', landsat);
+
+// Sort images by acquisition date
+var sorted = landsat.sort('system:time_start');
+
+// List image dates and cloud cover
+var imageInfo = sorted.map(function(image) {
+    return image.set('Date',
+        image.date().format('YYYY-MM-dd'));
+});
+
+print('Image dates:', imageInfo.aggregate_array('Date'));
+print('Cloud cover (%):', imageInfo.aggregate_array('CLOUD_COVER'));
+print('Image IDs:', imageInfo.aggregate_array('system:index'));
+// Display candidate Landsat images
+var vis = {
+  bands: ['SR_B4', 'SR_B3', 'SR_B2'],
+  min: 0.0,
+  max: 0.3
+};
+
+var image1 = ee.Image(
+  'LANDSAT/LC08/C02/T1_L2/LC08_227063_20160629'
+);
+
+var image2 = ee.Image(
+  'LANDSAT/LC08/C02/T1_L2/LC08_228063_20160807'
+);
+
+Map.addLayer(
+  image1.multiply(0.0000275).add(-0.2).clip(roi),
+  vis, '2016-06-29 RGB'
+);
+
+Map.addLayer(
+  image2.multiply(0.0000275).add(-0.2).clip(roi),
+  vis, '2016-08-07 RGB'
+);
+
+Map.centerObject(roi, 8);
+// Display northern Landsat scene
+var image3 = ee.Image(
+  'LANDSAT/LC08/C02/T1_L2/LC08_227062_20160629'
+);
+
+Map.addLayer(
+  image3.multiply(0.0000275).add(-0.2).clip(roi),
+  {
+    bands: ['SR_B4', 'SR_B3', 'SR_B2'],
+    min: 0.0,
+    max: 0.2,
+    gamma: 1.5
+  },
+  '2016-06-29 Northern RGB'
+);
+Map.setCenter(-54.95, -3.15, 10);
+// False colour composite for burn scar detection
+Map.addLayer(
+  image3.multiply(0.0000275).add(-0.2).clip(roi),
+  {
+    bands: ['SR_B7', 'SR_B5', 'SR_B4'],
+    min: 0.0,
+    max: 0.35,
+    gamma: 1.2
+  },
+  '2016-06-29 False Colour'
+);
+// Load MapBiomas Fire Collection 5.1
+var fire = ee.Image(
+  'projects/mapbiomas-public/assets/brazil/fire/collection5_1/mapbiomas_fire_collection51_monthly_burned_v1'
+);
+
+// Select June 2016 burned areas
+var juneFire = fire.select('burned_monthly_2016')
+  .eq(6)
+  .selfMask()
+  .clip(roi);
+
+// Display burned areas
+Map.addLayer(
+  juneFire,
+  {min: 1, max: 1, palette: ['FF0000']},
+  'June 2016 Burned Areas'
+);
+
+Map.centerObject(roi, 8);
+var preJune2016 = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
+  .filterBounds(roi)
+ .filterDate('2016-01-01', '2016-06-01')
+  .map(function (image) {
+    var clear = image.select('QA_PIXEL').bitwiseAnd(31).eq(0);
+    return image.select(['SR_B4', 'SR_B3', 'SR_B2'])
+      .multiply(0.0000275).add(-0.2)
+      .updateMask(clear);
+  })
+  .median();
+
+Map.addLayer(preJune2016,
+  {bands: ['SR_B4', 'SR_B3', 'SR_B2'], min: 0.02, max: 0.25, gamma: 1.2},
+  'Landsat 2016 Mar-May');
+
+Map.addLayer(juneFire, {min: 1, max: 1, palette: ['FF0000']},
+  'June fire overlay', false, 0.55);
+  var candidateHa = candidateAOI.area(1).divide(10000);
+
+var juneHa = ee.Number(
+  juneFire.unmask(0)
+    .multiply(ee.Image.pixelArea())
+    .divide(10000)
+    .rename('hectares')
+    .reduceRegion({
+      reducer: ee.Reducer.sum(),
+      geometry: candidateAOI,
+      crs: juneFire.projection(),
+      scale: 30,
+      maxPixels: 1e8
+    }).get('hectares')
+);
+
+print('Candidate area (ha)', candidateHa);
+print('June 2016 burned area within candidate (ha)', juneHa);
+print('June 2016 burned share (%)', juneHa.divide(candidateHa).multiply(100));
+var controlFire = ee.Image(
+  'projects/mapbiomas-public/assets/brazil/fire/collection5_1/' +
+  'mapbiomas_fire_collection51_annual_burned_v1'
+).select([
+  'burned_area_2013', 'burned_area_2014',
+  'burned_area_2015', 'burned_area_2016'
+]);
+
+var controlBurned = controlFire.eq(1).reduce(ee.Reducer.max())
+  .unmask(0, false).rename('burned_fraction');
+
+var controlCoverage = controlFire.mask().reduce(ee.Reducer.min())
+  .unmask(0, false).rename('valid_fraction');
+
+print('Control fire check 2013–2016',
+  controlBurned.addBands(controlCoverage).reduceRegion({
+    reducer: ee.Reducer.mean(),
+geometry: controlAOI2,
+    crs: controlFire.select('burned_area_2016').projection(),
+    scale: 30,
+    maxPixels: 1e8
+  })
+);
+Map.addLayer(
+  controlBurned.selfMask().clip(controlAOI.buffer(2000)),
+  {palette: ['FFFF00']},
+  'Recorded burns 2013–2016'
+);
+Map.centerObject(controlAOI, 13);

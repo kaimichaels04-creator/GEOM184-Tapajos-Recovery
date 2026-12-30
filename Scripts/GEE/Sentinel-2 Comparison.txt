@@ -1,0 +1,1679 @@
+// AUTOMATICALLY GENERATED: imported vars from saved link.
+var CONVERT_TO_IMPORT = (
+[{"type":"geometry","name":"candidateAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98426288508324,-2.9981789837509067],[-54.93164867304711,-2.9981789837509067],[-54.93508190058617,-2.9649217572418776],[-54.9338802709475,-2.9570358760562057],[-54.98374790095238,-2.9560929952024546]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#d63000","mode":"Geometry","shown":true,"locked":false}},{"type":"geometry","name":"controlAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98350866959056,-2.9520109218328128],[-54.932267748570055,-2.9505537353995517],[-54.92574461624584,-2.921323887703293],[-54.98350866959056,-2.9220953597698274]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#98ff00","mode":"Geometry","shown":true,"locked":false}}])
+
+// AUTOMATICALLY GENERATED: location from saved link.
+Map.setCenter(264.8, 34.8, 4)
+
+// =====================================================
+// GEOM184 – TAPAJÓS FOREST FIRE RECOVERY
+// FINAL LANDSAT PROCESSING AND EXPORT SCRIPT
+// Landsat 8 and MapBiomas
+// Assessment period: 2014–2024
+// =====================================================
+
+
+// =====================================================
+// 1. USER SETTINGS
+// =====================================================
+
+var mode = 'EXPORT';
+
+var referenceName = 'controlAOI';
+
+// July–October inclusive
+var endMonthExclusive = 11;
+
+// WGS 84 / UTM Zone 21 South
+var grid = 'EPSG:32721';
+
+// Consistent 30 m raster grid
+var transform = [30, 0, 0, 0, -30, 10000000];
+
+var exportFolder = 'Tapajos';
+
+Map.setOptions('SATELLITE');
+
+
+// =====================================================
+// 2. DEFINE STUDY AND REFERENCE AREAS
+// =====================================================
+
+// Retain existing geometry imports
+
+var study = ee.FeatureCollection(
+  candidateAOI
+).geometry(1);
+
+var reference = ee.FeatureCollection(
+  controlAOI
+).geometry(1);
+
+var area = study.union(reference, 1);
+
+var buffer = area.buffer(600, 5);
+
+
+// Create boundary FeatureCollection
+
+var sites = ee.FeatureCollection([
+
+  ee.Feature(study, {
+
+    role: 'study',
+
+    source: 'candidateAOI',
+
+    area_ha: study.area(1).divide(10000)
+
+  }),
+
+  ee.Feature(reference, {
+
+    role: 'reference',
+
+    source: 'controlAOI',
+
+    area_ha: reference.area(1).divide(10000)
+
+  })
+
+]);
+
+
+// Calculate spatial overlap
+
+var overlap = study.intersection(
+  reference, 1
+).area(1);
+
+
+// Print geometry information
+
+print(
+
+  'Candidate area in hectares',
+
+  study.area(1).divide(10000)
+
+);
+
+print(
+
+  'Reference area in hectares',
+
+  reference.area(1).divide(10000)
+
+);
+
+print(
+
+  'Combined area in square kilometres',
+
+  area.area(1).divide(1e6)
+
+);
+
+print(
+
+  'Spatial overlap in hectares',
+
+  overlap.divide(10000)
+
+);
+
+Map.centerObject(area);
+
+
+// =====================================================
+// 3. LOAD MAPBIOMAS DATA
+// =====================================================
+
+var base = 'projects/mapbiomas-public/assets/brazil/';
+
+
+// MapBiomas land cover Collection 10
+
+var land = ee.Image(
+
+  base + 'lulc/collection10/mapbiomas_brazil_collection10_coverage_v2'
+
+);
+
+
+// MapBiomas Fire Collection 5.1
+
+var fire = ee.Image(
+
+  base + 'fire/collection5_1/mapbiomas_fire_collection51_monthly_burned_v1'
+
+);
+
+
+// Select 2016 monthly burned area
+
+var month = fire.select(
+
+  'burned_monthly_2016'
+
+);
+
+
+// Identify June 2016 fires
+
+var june = month.eq(6);
+
+
+// =====================================================
+// 4. IDENTIFY PRE-FIRE FOREST
+// =====================================================
+
+// Class 3 = Forest Formation
+
+var forest2014 = land
+
+  .select('classification_2014')
+
+  .eq(3);
+
+
+var forest2015 = land
+
+  .select('classification_2015')
+
+  .eq(3);
+
+
+// Require forest classification in both years
+
+var forest = forest2014.and(forest2015);
+
+
+// =====================================================
+// 5. IDENTIFY FIRE HISTORY AND RECURRENCE
+// =====================================================
+
+var years = [];
+
+var fireBands = [];
+
+var landBands = [];
+
+
+for (var y = 2013; y <= 2024; y++) {
+
+  fireBands.push(
+
+    'burned_monthly_' + y
+
+  );
+
+  landBands.push(
+
+    'classification_' + y
+
+  );
+
+  if (y >= 2014) {
+
+    years.push(y);
+
+  }
+
+}
+
+
+print('Assessment years', years);
+
+
+// Select 2013–2024 fire records
+
+var history = fire.select(fireBands);
+
+
+// Count unmasked fire bands
+
+var validYears = history.mask()
+
+  .unmask(0, false)
+
+  .reduce(ee.Reducer.sum())
+
+  .rename('unmasked_fire_years');
+
+
+// Count positively mapped fire years
+
+var hits = history.gte(1)
+
+  .and(history.lte(12))
+
+  .unmask(0, false)
+
+  .reduce(ee.Reducer.sum())
+
+  .rename('mapped_fire_years');
+
+
+// =====================================================
+// 6. CREATE ELIGIBLE FOREST GROUPS
+// =====================================================
+
+var studyMask = ee.Image.constant(1)
+
+  .clip(study);
+
+
+var refMask = ee.Image.constant(1)
+
+  .clip(reference);
+
+
+// Eligible burned forest
+// Forest in 2014 and 2015
+// Burned in June 2016
+// Only one positively mapped fire year
+
+var burn = forest
+
+  .and(june)
+
+  .and(hits.eq(1))
+
+  .updateMask(studyMask)
+
+  .selfMask();
+
+
+// Eligible reference forest
+// Forest in 2014 and 2015
+// No positively mapped fire years
+
+var ref = forest
+
+  .and(hits.eq(0))
+
+  .updateMask(refMask)
+
+  .selfMask();
+
+
+// Forest group classification
+// 0 = Other
+// 1 = Eligible burned forest
+// 2 = Eligible reference forest
+
+var group = ee.Image.constant(0)
+
+  .where(burn.unmask(0), 1)
+
+  .where(ref.unmask(0), 2)
+
+  .rename('group')
+
+  .clip(area);
+
+
+// =====================================================
+// 7. DISPLAY MAP LAYERS
+// =====================================================
+
+
+// Study area boundaries
+
+Map.addLayer(
+
+  sites.style({
+
+    color: 'FFFFFF',
+
+    fillColor: '00000000',
+
+    width: 2
+
+  }),
+
+  {},
+
+  'Study boundaries'
+
+);
+
+
+// Eligible burned forest
+
+Map.addLayer(
+
+  burn,
+
+  {
+
+    palette: ['FF5500']
+
+  },
+
+  'Eligible burned forest'
+
+);
+
+
+// Eligible reference forest
+
+Map.addLayer(
+
+  ref,
+
+  {
+
+    palette: ['00FFFF']
+
+  },
+
+  'Eligible reference forest'
+
+);
+
+
+// Pre-fire forest
+
+Map.addLayer(
+
+  forest.selfMask().clip(area),
+
+  {
+
+    palette: ['228B22']
+
+  },
+
+  'Pre-fire forest 2014–2015',
+
+  false
+
+);
+
+
+// June 2016 burned areas
+
+Map.addLayer(
+
+  june.selfMask().clip(area),
+
+  {
+
+    palette: ['FF0000']
+
+  },
+
+  'June 2016 burned areas',
+
+  false
+
+);
+
+
+// All positively mapped fires
+
+Map.addLayer(
+
+  hits.gt(0).selfMask().clip(area),
+
+  {
+
+    palette: ['FFFF00']
+
+  },
+
+  'Any mapped fire 2013–2024',
+
+  false
+
+);
+
+
+// Repeated mapped fires
+
+Map.addLayer(
+
+  hits.gt(1).selfMask().clip(area),
+
+  {
+
+    palette: ['9900FF']
+
+  },
+
+  'Repeated mapped fires',
+
+  false
+
+);
+
+
+// =====================================================
+// 8. CALCULATE SITE SUITABILITY STATISTICS
+// =====================================================
+
+var measures = ee.Image.cat([
+
+  june.unmask(0, false)
+
+    .rename('june2016_ha'),
+
+  hits.gt(0)
+
+    .rename('any_mapped_fire_ha'),
+
+  hits.gt(1)
+
+    .rename('repeat_fire_ha'),
+
+  forest.unmask(0, false)
+
+    .rename('forest_2014_2015_ha'),
+
+  group.eq(1)
+
+    .rename('eligible_fire_ha'),
+
+  group.eq(2)
+
+    .rename('provisional_reference_ha')
+
+])
+
+.multiply(
+
+  ee.Image.pixelArea().divide(10000)
+
+);
+
+
+// Calculate area statistics
+
+var siteResults = measures.reduceRegions({
+
+  collection: sites,
+
+  reducer: ee.Reducer.sum(),
+
+  crs: grid,
+
+  crsTransform: transform,
+
+  tileScale: 2
+
+});
+
+
+print(
+
+  'SITE SUITABILITY RESULTS',
+
+  siteResults
+
+);
+
+
+print(
+
+  'Study area results',
+
+  siteResults.filter(
+
+    ee.Filter.eq('role', 'study')
+
+  ).first().toDictionary()
+
+);
+
+
+print(
+
+  'Reference area results',
+
+  siteResults.filter(
+
+    ee.Filter.eq('role', 'reference')
+
+  ).first().toDictionary()
+
+);
+
+
+// =====================================================
+// 9. LANDSAT 8 CLOUD MASKING
+// =====================================================
+
+function prepare(scene) {
+
+  // Select surface reflectance bands
+
+  var bands = scene.select(
+
+    [
+
+      'SR_B2',
+
+      'SR_B3',
+
+      'SR_B4',
+
+      'SR_B5',
+
+      'SR_B7'
+
+    ],
+
+    [
+
+      'blue',
+
+      'green',
+
+      'red',
+
+      'nir',
+
+      'swir2'
+
+    ]
+
+  )
+
+  // Apply Collection 2 scaling factors
+
+  .multiply(0.0000275)
+
+  .subtract(0.2);
+
+
+  // Remove fill, dilated clouds, cirrus,
+  // clouds, cloud shadows and snow
+
+  var good = scene.select('QA_PIXEL')
+
+    .bitwiseAnd(63)
+
+    .eq(0)
+
+    // Remove radiometrically saturated pixels
+
+    .and(
+
+      scene.select('QA_RADSAT').eq(0)
+
+    )
+
+    // Require valid spectral bands
+
+    .and(
+
+      bands.mask().reduce(ee.Reducer.min())
+
+    );
+
+
+  // Apply quality mask and retain acquisition date
+
+  return bands.updateMask(good)
+
+    .set(
+
+      'day',
+
+      scene.date().format('yyyy-MM-dd')
+
+    );
+
+}
+
+
+// =====================================================
+// 10. CALCULATE VEGETATION AND FIRE INDICES
+// =====================================================
+
+function indices(img) {
+
+  var nir = img.select('nir');
+
+  var red = img.select('red');
+
+  var swir = img.select('swir2');
+
+  var blue = img.select('blue');
+
+
+  // Prevent division by zero
+
+  function ratio(top, bottom) {
+
+    return top.divide(bottom)
+
+      .updateMask(bottom.neq(0));
+
+  }
+
+
+  // ---------------------------------------------------
+  // Normalised Difference Vegetation Index
+  // ---------------------------------------------------
+
+  var ndvi = ratio(
+
+    nir.subtract(red),
+
+    nir.add(red)
+
+  ).rename('NDVI');
+
+
+  // ---------------------------------------------------
+  // Normalised Burn Ratio
+  // ---------------------------------------------------
+
+  var nbr = ratio(
+
+    nir.subtract(swir),
+
+    nir.add(swir)
+
+  ).rename('NBR');
+
+
+  // ---------------------------------------------------
+  // Enhanced Vegetation Index
+  // ---------------------------------------------------
+
+  var eviDen = nir
+
+    .add(red.multiply(6))
+
+    .subtract(blue.multiply(7.5))
+
+    .add(1);
+
+
+  var evi = ratio(
+
+    nir.subtract(red).multiply(2.5),
+
+    eviDen
+
+  ).rename('EVI');
+
+
+  return img.addBands([
+
+    ndvi,
+
+    nbr,
+
+    evi
+
+  ]).toDouble();
+
+}
+
+
+// =====================================================
+// 11. CREATE ANNUAL SEASONAL COMPOSITES
+// =====================================================
+
+function season(year, region) {
+
+  // Load Landsat 8 Collection 2 Level 2
+
+  var scenes = ee.ImageCollection(
+
+    'LANDSAT/LC08/C02/T1_L2'
+
+  )
+
+    .filterBounds(region)
+
+    .filterDate(
+
+      ee.Date.fromYMD(year, 7, 1),
+
+      ee.Date.fromYMD(
+
+        year,
+
+        endMonthExclusive,
+
+        1
+
+      )
+
+    )
+
+    .sort('system:time_start')
+
+    .map(prepare);
+
+
+  // Identify distinct observation dates
+
+  var dates = ee.List(
+
+    scenes.aggregate_array('day')
+
+  ).distinct().sort();
+
+
+  // Combine overlapping scenes from the same day
+
+  var daily = ee.ImageCollection.fromImages(
+
+    dates.map(function(day) {
+
+      var image = scenes
+
+        .filter(
+
+          ee.Filter.eq('day', day)
+
+        )
+
+        .mosaic();
+
+      return indices(image);
+
+    })
+
+  );
+
+
+  // Maintain band structure during empty seasons
+
+  var empty = ee.Image.constant(
+
+    [0, 0, 0, 0, 0, 0, 0, 0]
+
+  )
+
+    .toDouble()
+
+    .rename([
+
+      'blue',
+
+      'green',
+
+      'red',
+
+      'nir',
+
+      'swir2',
+
+      'NDVI',
+
+      'NBR',
+
+      'EVI'
+
+    ])
+
+    .selfMask();
+
+
+  daily = daily.merge(
+
+    ee.ImageCollection.fromImages([empty])
+
+  );
+
+
+  // Calculate clear observation count
+
+  var count = daily.select('red')
+
+    .count()
+
+    .unmask(0, false)
+
+    .rename('clear_dates');
+
+
+  // Generate seasonal median
+
+  return daily.median()
+
+    .addBands(count)
+
+    .clip(region)
+
+    .set('year', year);
+
+}
+
+
+// =====================================================
+// 12. SENTINEL-2 CROSS-SENSOR ASSESSMENT
+// =====================================================
+
+var comparisonYears = [2019, 2024];
+
+var clearThreshold = 0.60;
+
+// Sentinel-2 surface reflectance
+
+var sentinel = ee.ImageCollection(
+  'COPERNICUS/S2_SR_HARMONIZED'
+).filterBounds(area);
+
+// Cloud Score Plus
+
+var cloudScore = ee.ImageCollection(
+  'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED'
+).filterBounds(area);
+
+
+// =====================================================
+// 13. SENTINEL-2 CLOUD MASKING
+// =====================================================
+
+function prepareSentinel(image) {
+
+  var clear = image.select('cs_cdf')
+    .gte(clearThreshold);
+
+  var scl = image.select('SCL');
+
+  // Remove cloud, shadow, snow and invalid pixels
+
+  var good = scl.neq(0)
+    .and(scl.neq(1))
+    .and(scl.neq(3))
+    .and(scl.neq(8))
+    .and(scl.neq(9))
+    .and(scl.neq(10))
+    .and(scl.neq(11));
+
+  // Select and scale surface reflectance
+
+  var bands = image.select(
+
+    ['B2', 'B3', 'B4', 'B8', 'B12'],
+
+    ['blue', 'green', 'red', 'nir', 'swir2']
+
+  ).multiply(0.0001);
+
+  return bands
+
+    .updateMask(clear)
+
+    .updateMask(good)
+
+    .set(
+      'day',
+      image.date().format('yyyy-MM-dd')
+    );
+
+}
+
+
+// =====================================================
+// 14. SENTINEL-2 SEASONAL COMPOSITES
+// =====================================================
+
+function sentinelSeason(year) {
+
+  var collection = sentinel
+
+    .filterDate(
+
+      ee.Date.fromYMD(year, 7, 1),
+
+      ee.Date.fromYMD(year, 11, 1)
+
+    )
+
+    .linkCollection(cloudScore, ['cs_cdf'])
+
+    .sort('system:time_start')
+
+    .map(prepareSentinel);
+
+
+  // Identify unique acquisition dates
+
+  var dates = ee.List(
+
+    collection.aggregate_array('day')
+
+  ).distinct().sort();
+
+
+  print(
+
+    'Sentinel-2 acquisition dates ' + year,
+
+    dates.size()
+
+  );
+
+
+  // Generate daily composites
+
+  var daily = ee.ImageCollection.fromImages(
+
+    dates.map(function(day) {
+
+      var image = collection
+
+        .filter(ee.Filter.eq('day', day))
+
+        .mosaic();
+
+
+      // Use existing index function from Section 10
+
+      var vegetation = indices(image);
+
+
+      // Calculate NBR at 20 m using aggregated NIR
+
+      var nir20 = image.select('nir')
+
+        .setDefaultProjection(grid, null, 10)
+
+        .reduceResolution({
+
+          reducer: ee.Reducer.mean(),
+
+          maxPixels: 16
+
+        })
+
+        .reproject({
+
+          crs: grid,
+
+          scale: 20
+
+        });
+
+
+      var swir20 = image.select('swir2')
+
+        .setDefaultProjection(grid, null, 20);
+
+
+      var nbr20 = nir20.subtract(swir20)
+
+        .divide(nir20.add(swir20))
+
+        .updateMask(nir20.add(swir20).neq(0))
+
+        .rename('NBR');
+
+
+      return vegetation
+
+        .select(['NDVI', 'EVI'])
+
+        .addBands(nbr20)
+
+        .toDouble();
+
+    })
+
+  );
+
+
+  // Maintain band structure if imagery is missing
+
+  var empty = ee.Image.constant([0, 0, 0])
+
+    .rename(['NDVI', 'EVI', 'NBR'])
+
+    .toDouble()
+
+    .selfMask();
+
+
+  daily = daily.merge(
+
+    ee.ImageCollection.fromImages([empty])
+
+  );
+
+
+  // Native-resolution seasonal composites
+
+  var optical10 = daily
+
+    .select(['NDVI', 'EVI'])
+
+    .median()
+
+    .setDefaultProjection(grid, null, 10);
+
+
+  var nbr20 = daily
+
+    .select('NBR')
+
+    .median()
+
+    .setDefaultProjection(grid, null, 20);
+
+
+  // Count clear observation dates
+
+  var count = daily.select('NDVI')
+
+    .count()
+
+    .unmask(0, false)
+
+    .rename('clear_dates')
+
+    .setDefaultProjection(grid, null, 10);
+
+
+  return optical10
+
+    .addBands(nbr20)
+
+    .addBands(count)
+
+    .clip(area);
+
+}
+
+
+// =====================================================
+// 15. AGGREGATE SENTINEL-2 TO LANDSAT GRID
+// =====================================================
+
+function aggregateToLandsat(image) {
+
+  return image
+
+    .reduceResolution({
+
+      reducer: ee.Reducer.mean(),
+
+      maxPixels: 64
+
+    })
+
+    .reproject({
+
+      crs: grid,
+
+      crsTransform: transform
+
+    });
+
+}
+
+
+// =====================================================
+// 16. RUN CROSS-SENSOR COMPARISON
+// =====================================================
+
+var comparisonResults = [];
+
+var sentinelImages = {};
+
+
+comparisonYears.forEach(function(year) {
+
+
+  // Existing Landsat processing function
+
+  var landsatImage = season(year, area);
+
+
+  // Sentinel-2 seasonal composite
+
+  var sentinelImage = sentinelSeason(year);
+
+
+  sentinelImages[year] = sentinelImage;
+
+
+  // Aggregate NDVI and EVI from 10 m
+
+  var optical30 = aggregateToLandsat(
+
+    sentinelImage.select(['NDVI', 'EVI'])
+
+  );
+
+
+  // Aggregate NBR from 20 m
+
+  var nbr30 = aggregateToLandsat(
+
+    sentinelImage.select('NBR')
+
+  );
+
+
+  var sentinel30 = optical30
+
+    .addBands(nbr30);
+
+
+  // Calculate Sentinel-2 clear observation coverage
+
+  var sentinelValid = aggregateToLandsat(
+
+    sentinelImage.select('clear_dates')
+
+      .gte(1)
+
+  );
+
+
+  var sentinelThree = aggregateToLandsat(
+
+    sentinelImage.select('clear_dates')
+
+      .gte(3)
+
+  );
+
+
+  // Require valid observations from both sensors
+
+  var commonMask = landsatImage
+
+    .select(['NDVI', 'NBR', 'EVI'])
+
+    .mask()
+
+    .reduce(ee.Reducer.min())
+
+    .and(
+
+      sentinel30
+
+        .select(['NDVI', 'NBR', 'EVI'])
+
+        .mask()
+
+        .reduce(ee.Reducer.min())
+
+    )
+
+    .and(sentinelValid.gte(0.99));
+
+
+  // ---------------------------------------------------
+  // Display native Sentinel-2 imagery
+  // ---------------------------------------------------
+
+  Map.addLayer(
+
+    sentinelImage.select('NDVI'),
+
+    {
+
+      min: 0.4,
+
+      max: 0.95,
+
+      palette: [
+
+        'a50026',
+
+        'fdae61',
+
+        'ffffbf',
+
+        'a6d96a',
+
+        '006837'
+
+      ]
+
+    },
+
+    'Sentinel-2 NDVI ' + year,
+
+    false
+
+  );
+
+
+  Map.addLayer(
+
+    landsatImage.select('NDVI'),
+
+    {
+
+      min: 0.4,
+
+      max: 0.95,
+
+      palette: [
+
+        'a50026',
+
+        'fdae61',
+
+        'ffffbf',
+
+        'a6d96a',
+
+        '006837'
+
+      ]
+
+    },
+
+    'Landsat NDVI ' + year,
+
+    false
+
+  );
+
+
+  Map.addLayer(
+
+    sentinelImage.select('clear_dates'),
+
+    {
+
+      min: 0,
+
+      max: 12,
+
+      palette: [
+
+        'd73027',
+
+        'ffffbf',
+
+        '1a9850'
+
+      ]
+
+    },
+
+    'Sentinel-2 clear dates ' + year,
+
+    false
+
+  );
+
+
+  // ---------------------------------------------------
+  // Calculate differences between sensors
+  // ---------------------------------------------------
+
+  var difference = sentinel30
+
+    .select(['NDVI', 'NBR', 'EVI'])
+
+    .subtract(
+
+      landsatImage.select([
+
+        'NDVI',
+
+        'NBR',
+
+        'EVI'
+
+      ])
+
+    )
+
+    .updateMask(commonMask);
+
+
+  Map.addLayer(
+
+    difference.select('NDVI'),
+
+    {
+
+      min: -0.1,
+
+      max: 0.1,
+
+      palette: [
+
+        'd73027',
+
+        'ffffff',
+
+        '4575b4'
+
+      ]
+
+    },
+
+    'Sentinel minus Landsat NDVI ' + year,
+
+    false
+
+  );
+
+
+  // ---------------------------------------------------
+  // Prepare statistical comparison
+  // ---------------------------------------------------
+
+  var metrics = landsatImage
+
+    .select(
+
+      ['NDVI', 'NBR', 'EVI'],
+
+      ['L8_NDVI', 'L8_NBR', 'L8_EVI']
+
+    )
+
+    .updateMask(commonMask)
+
+    .addBands(
+
+      sentinel30.select(
+
+        ['NDVI', 'NBR', 'EVI'],
+
+        ['S2_NDVI', 'S2_NBR', 'S2_EVI']
+
+      ).updateMask(commonMask)
+
+    )
+
+    .addBands(
+
+      difference.rename([
+
+        'NDVI_difference',
+
+        'NBR_difference',
+
+        'EVI_difference'
+
+      ])
+
+    )
+
+    .addBands(
+
+      difference.abs().rename([
+
+        'NDVI_MAE',
+
+        'NBR_MAE',
+
+        'EVI_MAE'
+
+      ])
+
+    )
+
+    .addBands(
+
+      sentinelValid.unmask(0)
+
+        .multiply(100)
+
+        .rename('S2_coverage_percent')
+
+    )
+
+    .addBands(
+
+      sentinelThree.unmask(0)
+
+        .multiply(100)
+
+        .rename('S2_three_percent')
+
+    )
+
+    .addBands(
+
+      commonMask.unmask(0, false)
+
+        .multiply(100)
+
+        .rename('common_coverage_percent')
+
+    );
+
+
+  // Analyse burned and reference groups separately
+
+  [1, 2].forEach(function(code) {
+
+    var groupName = code === 1
+
+      ? 'Burned'
+
+      : 'Reference';
+
+
+    var results = metrics
+
+      .updateMask(group.eq(code))
+
+      .reduceRegion({
+
+        reducer: ee.Reducer.mean(),
+
+        geometry: area,
+
+        crs: grid,
+
+        crsTransform: transform,
+
+        maxPixels: 1e8,
+
+        tileScale: 4
+
+      });
+
+
+    var feature = ee.Feature(null, results)
+
+      .set({
+
+        year: year,
+
+        forest_group: groupName
+
+      });
+
+
+    comparisonResults.push(feature);
+
+
+    print(
+
+      year + ' ' + groupName + ' comparison',
+
+      feature.toDictionary()
+
+    );
+
+  });
+
+});
+
+
+// =====================================================
+// 17. COMBINE RESULTS
+// =====================================================
+
+var crossSensorResults = ee.FeatureCollection(
+
+  comparisonResults
+
+);
+
+
+print(
+
+  'Cross-sensor comparison results',
+
+  crossSensorResults
+
+);
+
+
+// =====================================================
+// 18. EXPORT COMPARISON CSV
+// =====================================================
+
+Export.table.toDrive({
+
+  collection: crossSensorResults,
+
+  description: 'Tapajos_Sentinel_Landsat_Comparison',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+
+    'year',
+
+    'forest_group',
+
+    'L8_NDVI',
+
+    'S2_NDVI',
+
+    'L8_NBR',
+
+    'S2_NBR',
+
+    'L8_EVI',
+
+    'S2_EVI',
+
+    'NDVI_difference',
+
+    'NBR_difference',
+
+    'EVI_difference',
+
+    'NDVI_MAE',
+
+    'NBR_MAE',
+
+    'EVI_MAE',
+
+    'S2_coverage_percent',
+
+    'S2_three_percent',
+
+    'common_coverage_percent'
+
+  ]
+
+});
+
+
+// =====================================================
+// 19. EXPORT NATIVE SENTINEL-2 COMPOSITES
+// =====================================================
+
+comparisonYears.forEach(function(year) {
+
+  var image = sentinelImages[year];
+
+
+  // Export 10 m vegetation indices
+
+  Export.image.toDrive({
+
+    image: image
+
+      .select([
+
+        'NDVI',
+
+        'EVI',
+
+        'clear_dates'
+
+      ])
+
+      .toFloat()
+
+      .unmask(-9999, false),
+
+    description: 'Tapajos_Sentinel2_10m_' + year,
+
+    folder: 'Tapajos',
+
+    region: area,
+
+    crs: grid,
+
+    scale: 10,
+
+    fileFormat: 'GeoTIFF',
+
+    formatOptions: {
+
+      noData: -9999
+
+    },
+
+    maxPixels: 1e8
+
+  });
+
+
+  // Export 20 m NBR
+
+  Export.image.toDrive({
+
+    image: image
+
+      .select('NBR')
+
+      .toFloat()
+
+      .unmask(-9999, false),
+
+    description: 'Tapajos_Sentinel2_NBR_20m_' + year,
+
+    folder: 'Tapajos',
+
+    region: area,
+
+    crs: grid,
+
+    scale: 20,
+
+    fileFormat: 'GeoTIFF',
+
+    formatOptions: {
+
+      noData: -9999
+
+    },
+
+    maxPixels: 1e8
+
+  });
+
+});
+
+
+print('Sentinel-2 comparison configured.');
+
+print('five export tasks prepared.');
+
+
+// =====================================================
+// END OF SCRIPT
+// =====================================================

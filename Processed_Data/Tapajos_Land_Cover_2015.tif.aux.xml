@@ -1,0 +1,15 @@
+<PAMDataset>
+  <PAMRasterBand band="1">
+    <Description>Land_cover_2015</Description>
+    <Histograms>
+      <HistItem>
+        <HistMin>2.512820512820513</HistMin>
+        <HistMax>41.48717948717949</HistMax>
+        <BucketCount>39</BucketCount>
+        <IncludeOutOfRange>0</IncludeOutOfRange>
+        <Approximate>0</Approximate>
+        <HistCounts>70160|0|0|0|0|0|0|0|0|0|0|0|3775|0|0|0|0|0|0|0|0|0|25|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|1713</HistCounts>
+      </HistItem>
+    </Histograms>
+  </PAMRasterBand>
+</PAMDataset>

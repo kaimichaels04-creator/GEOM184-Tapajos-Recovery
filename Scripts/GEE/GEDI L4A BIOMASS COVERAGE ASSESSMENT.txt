@@ -1,0 +1,2437 @@
+// AUTOMATICALLY GENERATED: imported vars from saved link.
+var CONVERT_TO_IMPORT = (
+[{"type":"geometry","name":"candidateAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98426288508324,-2.9981789837509067],[-54.93164867304711,-2.9981789837509067],[-54.93508190058617,-2.9649217572418776],[-54.9338802709475,-2.9570358760562057],[-54.98374790095238,-2.9560929952024546]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#d63000","mode":"Geometry","shown":false,"locked":false}},{"type":"geometry","name":"controlAOI","record":{"geometries":[{"type":"Polygon","coordinates":[[[-54.98350866959056,-2.9520109218328128],[-54.932267748570055,-2.9505537353995517],[-54.92574461624584,-2.921323887703293],[-54.98350866959056,-2.9220953597698274]]],"evenOdd":true}],"displayProperties":[],"properties":{},"color":"#98ff00","mode":"Geometry","shown":false,"locked":false}}])
+
+// AUTOMATICALLY GENERATED: location from saved link.
+Map.setCenter(264.8, 34.8, 4)
+
+// =====================================================
+// GEOM184 – TAPAJÓS FOREST FIRE RECOVERY
+// GEDI L4A BIOMASS COVERAGE ASSESSMENT
+// 2019–2024
+// =====================================================
+
+
+// =====================================================
+// 1. SETTINGS
+// =====================================================
+
+var startDate = '2019-01-01';
+var endDate = '2025-01-01';
+
+var grid = 'EPSG:32721';
+
+var study = candidateAOI;
+var reference = controlAOI;
+
+var area = study.union(reference, 1);
+
+Map.setOptions('SATELLITE');
+Map.centerObject(area);
+
+
+// =====================================================
+// 2. LOAD MAPBIOMAS DATA
+// =====================================================
+
+var base = 'projects/mapbiomas-public/assets/brazil/';
+
+var land = ee.Image(
+  base + 'lulc/collection10/mapbiomas_brazil_collection10_coverage_v2'
+);
+
+var fire = ee.Image(
+  base + 'fire/collection5_1/mapbiomas_fire_collection51_monthly_burned_v1'
+);
+
+
+// =====================================================
+// 3. IDENTIFY PRE-FIRE FOREST
+// =====================================================
+
+// Forest Formation = Class 3
+
+var forest = land
+  .select('classification_2014').eq(3)
+  .and(
+    land.select('classification_2015').eq(3)
+  );
+
+// Identify June 2016 fires
+
+var june = fire
+  .select('burned_monthly_2016')
+  .eq(6);
+
+
+// =====================================================
+// 4. CALCULATE FIRE RECURRENCE
+// =====================================================
+
+var fireBands = [];
+
+for (var y = 2013; y <= 2024; y++) {
+
+  fireBands.push('burned_monthly_' + y);
+
+}
+
+var history = fire.select(fireBands);
+
+var hits = history.gte(1)
+  .and(history.lte(12))
+  .unmask(0, false)
+  .reduce(ee.Reducer.sum());
+
+
+// =====================================================
+// 5. CREATE ELIGIBLE FOREST MASKS
+// =====================================================
+
+// Forest burned in June 2016 with only
+// one positively mapped fire year
+
+var burn = forest
+  .and(june)
+  .and(hits.eq(1))
+  .clip(study)
+  .selfMask();
+
+// Reference forest without mapped fire detections
+
+var ref = forest
+  .and(hits.eq(0))
+  .clip(reference)
+  .selfMask();
+
+
+// =====================================================
+// 6. DISPLAY STUDY AREAS
+// =====================================================
+
+Map.addLayer(
+  burn,
+  {palette: ['FF5500']},
+  'Eligible burned forest'
+);
+
+Map.addLayer(
+  ref,
+  {palette: ['00FFFF']},
+  'Eligible reference forest'
+);
+
+// Display boundaries
+
+var boundaries = ee.FeatureCollection([
+
+  ee.Feature(study, {
+    name: 'Burned study area'
+  }),
+
+  ee.Feature(reference, {
+    name: 'Reference area'
+  })
+
+]);
+
+Map.addLayer(
+  boundaries.style({
+    color: 'FFFFFF',
+    fillColor: '00000000',
+    width: 2
+  }),
+  {},
+  'Study boundaries'
+);
+
+
+// =====================================================
+// 7. LOAD GEDI L4A DATA
+// =====================================================
+
+var gediRaw = ee.ImageCollection(
+  'LARSE/GEDI/GEDI04_A_002_MONTHLY'
+)
+
+  .filterBounds(area)
+
+  .filterDate(startDate, endDate);
+
+print(
+  'GEDI monthly images available',
+  gediRaw.size()
+);
+
+
+// =====================================================
+// 8. APPLY GEDI QUALITY FILTERS
+// =====================================================
+
+function qualityMask(image) {
+
+  // Retain high-quality biomass predictions
+
+  var quality = image
+    .select('l4_quality_flag')
+    .eq(1);
+
+  // Remove degraded positioning observations
+
+  var degrade = image
+    .select('degrade_flag')
+    .eq(0);
+
+  // Apply quality masks
+
+  return image
+    .updateMask(quality)
+    .updateMask(degrade)
+    .select([
+      'agbd',
+      'agbd_se'
+    ])
+    .copyProperties(
+      image,
+      ['system:time_start']
+    );
+
+}
+
+var gedi = gediRaw.map(qualityMask);
+
+
+// =====================================================
+// 9. DEFINE GEDI NATIVE GRID
+// =====================================================
+
+var gediProjection = ee.Image(
+  gediRaw.first()
+).select('agbd').projection();
+
+print(
+  'GEDI native projection',
+  gediProjection
+);
+
+print(
+  'GEDI nominal pixel size',
+  gediProjection.nominalScale()
+);
+
+
+// =====================================================
+// 10. CALCULATE GEDI OBSERVATION COVERAGE
+// =====================================================
+
+// Count valid monthly biomass observations
+// at each raster location
+
+var observationCount = gedi
+  .select('agbd')
+  .count()
+  .unmask(0, false)
+  .clip(area)
+  .rename('observations');
+
+// Identify locations containing at least
+// one valid biomass observation
+
+var observedLocations = observationCount
+  .gt(0)
+  .selfMask()
+  .rename('locations');
+
+
+// =====================================================
+// 11. CALCULATE BIOMASS COMPOSITE
+// =====================================================
+
+// Median biomass density at each sampled location
+
+var biomass = gedi
+  .select('agbd')
+  .median()
+  .clip(area)
+  .rename('AGBD');
+
+// Median prediction standard error
+
+var biomassError = gedi
+  .select('agbd_se')
+  .median()
+  .clip(area)
+  .rename('AGBD_SE');
+
+
+// =====================================================
+// 12. DISPLAY GEDI OBSERVATIONS
+// =====================================================
+
+Map.addLayer(
+  observedLocations,
+  {
+    palette: ['FFFF00']
+  },
+  'GEDI valid observation locations'
+);
+
+Map.addLayer(
+  biomass,
+  {
+    min: 0,
+    max: 400,
+    palette: [
+      'FFF7BC',
+      'C2E699',
+      '78C679',
+      '31A354',
+      '006837'
+    ]
+  },
+  'GEDI aboveground biomass Mg/ha',
+  false
+);
+
+Map.addLayer(
+  observationCount.selfMask(),
+  {
+    min: 1,
+    max: 5,
+    palette: [
+      'FFFF00',
+      'FFA500',
+      'FF0000',
+      '800080'
+    ]
+  },
+  'GEDI observation frequency',
+  false
+);
+
+
+// =====================================================
+// 13. CALCULATE GROUP STATISTICS
+// =====================================================
+
+function assessGEDI(mask, region, label) {
+
+  // Total number of valid monthly raster observations
+
+  var totalObservations = observationCount
+    .updateMask(mask)
+    .reduceRegion({
+
+      reducer: ee.Reducer.sum().unweighted(),
+
+      geometry: region,
+
+      crs: gediProjection,
+
+      maxPixels: 1e8,
+
+      tileScale: 4
+
+    });
+
+
+  // Count distinct sampled raster locations
+
+  var locations = observedLocations
+    .updateMask(mask)
+    .reduceRegion({
+
+      reducer: ee.Reducer.count(),
+
+      geometry: region,
+
+      crs: gediProjection,
+
+      maxPixels: 1e8,
+
+      tileScale: 4
+
+    });
+
+
+  // Calculate descriptive biomass statistics
+
+  var biomassStats = biomass
+    .updateMask(mask)
+    .reduceRegion({
+
+      reducer: ee.Reducer.mean()
+
+        .combine({
+
+          reducer2: ee.Reducer.median(),
+
+          sharedInputs: true
+
+        })
+
+        .combine({
+
+          reducer2: ee.Reducer.stdDev(),
+
+          sharedInputs: true
+
+        })
+
+        .combine({
+
+          reducer2: ee.Reducer.minMax(),
+
+          sharedInputs: true
+
+        }),
+
+      geometry: region,
+
+      crs: gediProjection,
+
+      maxPixels: 1e8,
+
+      tileScale: 4
+
+    });
+
+
+  // Summarise prediction uncertainty
+
+  var uncertainty = biomassError
+    .updateMask(mask)
+    .reduceRegion({
+
+      reducer: ee.Reducer.mean(),
+
+      geometry: region,
+
+      crs: gediProjection,
+
+      maxPixels: 1e8,
+
+      tileScale: 4
+
+    });
+
+
+  // Print combined results
+
+  print(
+
+    label,
+
+    ee.Dictionary({
+
+      valid_monthly_observations:
+        totalObservations.get('observations'),
+
+      sampled_raster_locations:
+        locations.get('locations'),
+
+      biomass_statistics:
+        biomassStats,
+
+      mean_prediction_SE:
+        uncertainty.get('AGBD_SE')
+
+    })
+
+  );
+
+}
+
+
+// Run assessment for both forest groups
+
+assessGEDI(
+  burn,
+  study,
+  'BURNED FOREST GEDI RESULTS'
+);
+
+assessGEDI(
+  ref,
+  reference,
+  'REFERENCE FOREST GEDI RESULTS'
+);
+
+
+// =====================================================
+// 14. ANNUAL GEDI OBSERVATION AVAILABILITY
+// =====================================================
+
+var gediYears = ee.List.sequence(2019, 2024);
+
+var annualResults = ee.FeatureCollection(
+
+  gediYears.map(function(year) {
+
+    year = ee.Number(year);
+
+    var annual = gedi.filterDate(
+
+      ee.Date.fromYMD(year, 1, 1),
+
+      ee.Date.fromYMD(year.add(1), 1, 1)
+
+    );
+
+    // Maintain band structure during empty years
+
+    var empty = ee.Image.constant(0)
+      .rename('agbd')
+      .toFloat()
+      .selfMask();
+
+    var annualCount = annual
+      .select('agbd')
+      .merge(
+        ee.ImageCollection.fromImages([empty])
+      )
+      .count()
+      .unmask(0, false)
+      .rename('count');
+
+    // Burned forest observations
+
+    var burnedCount = annualCount
+      .updateMask(burn)
+      .reduceRegion({
+
+        reducer: ee.Reducer.sum().unweighted(),
+
+        geometry: study,
+
+        crs: gediProjection,
+
+        maxPixels: 1e8,
+
+        tileScale: 4
+
+      });
+
+    // Reference forest observations
+
+    var referenceCount = annualCount
+      .updateMask(ref)
+      .reduceRegion({
+
+        reducer: ee.Reducer.sum().unweighted(),
+
+        geometry: reference,
+
+        crs: gediProjection,
+
+        maxPixels: 1e8,
+
+        tileScale: 4
+
+      });
+
+    return ee.Feature(null, {
+
+      year: year,
+
+      burned_observations:
+        burnedCount.get('count'),
+
+      reference_observations:
+        referenceCount.get('count')
+
+    });
+
+  })
+
+);
+
+print(
+  'ANNUAL GEDI AVAILABILITY',
+  annualResults
+);
+
+
+// =====================================================
+// 15. CREATE ANNUAL COVERAGE CHART
+// =====================================================
+
+var chart = ui.Chart.feature.byFeature(
+
+  annualResults,
+
+  'year',
+
+  [
+    'burned_observations',
+    'reference_observations'
+  ]
+
+)
+
+.setChartType('ColumnChart')
+
+.setOptions({
+
+  title: 'GEDI L4A observation availability',
+
+  hAxis: {
+
+    title: 'Year',
+
+    format: '####'
+
+  },
+
+  vAxis: {
+
+    title: 'Valid monthly raster observations',
+
+    minValue: 0
+
+  },
+
+  colors: [
+
+    '#E66101',
+
+    '#018571'
+
+  ],
+
+  legend: {
+
+    position: 'bottom'
+
+  }
+
+});
+
+print(chart);
+
+
+// =====================================================
+// END OF SCRIPT
+// =====================================================
+
+// =====================================================
+// 16. ANNUAL GEDI BIOMASS COMPARISON
+// 2019 AND 2024
+// =====================================================
+
+
+// Select comparison years
+
+var comparisonYears = [2019, 2024];
+
+
+// =====================================================
+// 16.1 FUNCTION TO CALCULATE ANNUAL BIOMASS
+// =====================================================
+
+function annualBiomass(year, mask, region, groupName) {
+
+  // Filter quality-controlled GEDI imagery
+
+  var annualGEDI = gedi.filterDate(
+
+    ee.Date.fromYMD(year, 1, 1),
+
+    ee.Date.fromYMD(year + 1, 1, 1)
+
+  );
+
+
+  // Calculate annual median biomass per location
+
+  var annualAGBD = annualGEDI
+
+    .select('agbd')
+
+    .median()
+
+    .updateMask(mask)
+
+    .clip(region)
+
+    .rename('AGBD');
+
+
+  // Calculate annual median prediction standard error
+
+  var annualSE = annualGEDI
+
+    .select('agbd_se')
+
+    .median()
+
+    .updateMask(mask)
+
+    .clip(region)
+
+    .rename('AGBD_SE');
+
+
+  // Count valid monthly observations
+
+  var annualCount = annualGEDI
+
+    .select('agbd')
+
+    .count()
+
+    .unmask(0, false)
+
+    .updateMask(mask)
+
+    .clip(region)
+
+    .rename('observations');
+
+
+  // ---------------------------------------------------
+  // Calculate biomass statistics
+  // ---------------------------------------------------
+
+  var statistics = annualAGBD.reduceRegion({
+
+    reducer: ee.Reducer.mean().unweighted()
+
+      .combine({
+
+        reducer2: ee.Reducer.median().unweighted(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.stdDev().unweighted(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.minMax(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.count(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.percentile([25, 75])
+          .unweighted(),
+
+        sharedInputs: true
+
+      }),
+
+    geometry: region,
+
+    crs: gediProjection,
+
+    maxPixels: 1e8,
+
+    tileScale: 4
+
+  });
+
+
+  // ---------------------------------------------------
+  // Calculate mean prediction standard error
+  // ---------------------------------------------------
+
+  var uncertainty = annualSE.reduceRegion({
+
+    reducer: ee.Reducer.mean().unweighted(),
+
+    geometry: region,
+
+    crs: gediProjection,
+
+    maxPixels: 1e8,
+
+    tileScale: 4
+
+  });
+
+
+  // ---------------------------------------------------
+  // Calculate total monthly observations
+  // ---------------------------------------------------
+
+  var observationTotal = annualCount.reduceRegion({
+
+    reducer: ee.Reducer.sum().unweighted(),
+
+    geometry: region,
+
+    crs: gediProjection,
+
+    maxPixels: 1e8,
+
+    tileScale: 4
+
+  });
+
+
+  // ---------------------------------------------------
+  // Store annual results
+  // ---------------------------------------------------
+
+  var result = ee.Feature(null, {
+
+    year: year,
+
+    forest_group: groupName,
+
+    observations:
+      observationTotal.get('observations'),
+
+    sampled_locations:
+      statistics.get('AGBD_count'),
+
+    mean_AGBD:
+      statistics.get('AGBD_mean'),
+
+    median_AGBD:
+      statistics.get('AGBD_median'),
+
+    minimum_AGBD:
+      statistics.get('AGBD_min'),
+
+    maximum_AGBD:
+      statistics.get('AGBD_max'),
+
+    standard_deviation:
+      statistics.get('AGBD_stdDev'),
+
+    lower_quartile:
+      statistics.get('AGBD_p25'),
+
+    upper_quartile:
+      statistics.get('AGBD_p75'),
+
+    mean_prediction_SE:
+      uncertainty.get('AGBD_SE')
+
+  });
+
+
+  // ---------------------------------------------------
+  // Display annual biomass observations
+  // ---------------------------------------------------
+
+  Map.addLayer(
+
+    annualAGBD,
+
+    {
+
+      min: 0,
+
+      max: 500,
+
+      palette: [
+
+        'ffffcc',
+
+        'c2e699',
+
+        '78c679',
+
+        '31a354',
+
+        '006837'
+
+      ]
+
+    },
+
+    groupName + ' biomass ' + year,
+
+    false
+
+  );
+
+
+  // ---------------------------------------------------
+  // Display eligible GEDI observation locations
+  // ---------------------------------------------------
+
+  var locationColour = groupName === 'Burned'
+
+    ? 'FF6600'
+
+    : '00FFFF';
+
+
+  Map.addLayer(
+
+    annualAGBD.mask().selfMask(),
+
+    {
+
+      palette: [locationColour]
+
+    },
+
+    groupName + ' GEDI locations ' + year,
+
+    false
+
+  );
+
+
+  return result;
+
+}
+
+
+// =====================================================
+// 16.2 RUN ANNUAL BIOMASS ASSESSMENT
+// =====================================================
+
+var burned2019 = annualBiomass(
+
+  2019,
+
+  burn,
+
+  study,
+
+  'Burned'
+
+);
+
+
+var reference2019 = annualBiomass(
+
+  2019,
+
+  ref,
+
+  reference,
+
+  'Reference'
+
+);
+
+
+var burned2024 = annualBiomass(
+
+  2024,
+
+  burn,
+
+  study,
+
+  'Burned'
+
+);
+
+
+var reference2024 = annualBiomass(
+
+  2024,
+
+  ref,
+
+  reference,
+
+  'Reference'
+
+);
+
+
+// =====================================================
+// 16.3 COMBINE ANNUAL RESULTS
+// =====================================================
+
+var biomassComparison = ee.FeatureCollection([
+
+  burned2019,
+
+  reference2019,
+
+  burned2024,
+
+  reference2024
+
+]);
+
+
+print('====================================');
+
+print('ANNUAL GEDI BIOMASS COMPARISON');
+
+print('====================================');
+
+
+print(
+
+  '2019 BURNED FOREST',
+
+  burned2019.toDictionary()
+
+);
+
+
+print(
+
+  '2019 REFERENCE FOREST',
+
+  reference2019.toDictionary()
+
+);
+
+
+print(
+
+  '2024 BURNED FOREST',
+
+  burned2024.toDictionary()
+
+);
+
+
+print(
+
+  '2024 REFERENCE FOREST',
+
+  reference2024.toDictionary()
+
+);
+
+
+// =====================================================
+// 16.4 CALCULATE RELATIVE BIOMASS DIFFERENCES
+// =====================================================
+
+function biomassDifference(burned, reference, year) {
+
+  var burnedMean = ee.Number(
+
+    burned.get('mean_AGBD')
+
+  );
+
+  var referenceMean = ee.Number(
+
+    reference.get('mean_AGBD')
+
+  );
+
+  var burnedMedian = ee.Number(
+
+    burned.get('median_AGBD')
+
+  );
+
+  var referenceMedian = ee.Number(
+
+    reference.get('median_AGBD')
+
+  );
+
+
+  // Absolute difference in mean biomass
+
+  var meanDifference = burnedMean
+
+    .subtract(referenceMean);
+
+
+  // Percentage difference relative to reference
+
+  var meanPercentage = meanDifference
+
+    .divide(referenceMean)
+
+    .multiply(100);
+
+
+  // Absolute difference in median biomass
+
+  var medianDifference = burnedMedian
+
+    .subtract(referenceMedian);
+
+
+  // Percentage difference in median biomass
+
+  var medianPercentage = medianDifference
+
+    .divide(referenceMedian)
+
+    .multiply(100);
+
+
+  return ee.Feature(null, {
+
+    year: year,
+
+    mean_difference_Mg_ha:
+      meanDifference,
+
+    mean_difference_percent:
+      meanPercentage,
+
+    median_difference_Mg_ha:
+      medianDifference,
+
+    median_difference_percent:
+      medianPercentage
+
+  });
+
+}
+
+
+var difference2019 = biomassDifference(
+
+  burned2019,
+
+  reference2019,
+
+  2019
+
+);
+
+
+var difference2024 = biomassDifference(
+
+  burned2024,
+
+  reference2024,
+
+  2024
+
+);
+
+
+print(
+
+  '2019 BIOMASS DIFFERENCES',
+
+  difference2019.toDictionary()
+
+);
+
+
+print(
+
+  '2024 BIOMASS DIFFERENCES',
+
+  difference2024.toDictionary()
+
+);
+
+
+// =====================================================
+// 16.5 MEAN BIOMASS COMPARISON CHART
+// =====================================================
+
+var meanBiomassChart = ui.Chart.feature.groups(
+
+  biomassComparison,
+
+  'year',
+
+  'mean_AGBD',
+
+  'forest_group'
+
+)
+
+.setChartType('ColumnChart')
+
+.setOptions({
+
+  title: 'Mean aboveground biomass density',
+
+  hAxis: {
+
+    title: 'Year',
+
+    format: '####',
+
+    ticks: [2019, 2024]
+
+  },
+
+  vAxis: {
+
+    title: 'Aboveground biomass density (Mg/ha)',
+
+    minValue: 0
+
+  },
+
+  colors: [
+
+    '#E66101',
+
+    '#018571'
+
+  ],
+
+  legend: {
+
+    position: 'bottom'
+
+  },
+
+  bar: {
+
+    groupWidth: '65%'
+
+  }
+
+});
+
+
+print(meanBiomassChart);
+
+
+// =====================================================
+// 16.6 MEDIAN BIOMASS COMPARISON CHART
+// =====================================================
+
+var medianBiomassChart = ui.Chart.feature.groups(
+
+  biomassComparison,
+
+  'year',
+
+  'median_AGBD',
+
+  'forest_group'
+
+)
+
+.setChartType('ColumnChart')
+
+.setOptions({
+
+  title: 'Median aboveground biomass density',
+
+  hAxis: {
+
+    title: 'Year',
+
+    format: '####',
+
+    ticks: [2019, 2024]
+
+  },
+
+  vAxis: {
+
+    title: 'Aboveground biomass density (Mg/ha)',
+
+    minValue: 0
+
+  },
+
+  colors: [
+
+    '#E66101',
+
+    '#018571'
+
+  ],
+
+  legend: {
+
+    position: 'bottom'
+
+  },
+
+  bar: {
+
+    groupWidth: '65%'
+
+  }
+
+});
+
+
+print(medianBiomassChart);
+
+
+// =====================================================
+// 16.7 PREPARE CSV EXPORTS
+// =====================================================
+
+// Export annual biomass statistics
+
+Export.table.toDrive({
+
+  collection: biomassComparison,
+
+  description: 'Tapajos_GEDI_Biomass_2019_2024',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+
+    'year',
+
+    'forest_group',
+
+    'observations',
+
+    'sampled_locations',
+
+    'mean_AGBD',
+
+    'median_AGBD',
+
+    'minimum_AGBD',
+
+    'maximum_AGBD',
+
+    'standard_deviation',
+
+    'lower_quartile',
+
+    'upper_quartile',
+
+    'mean_prediction_SE'
+
+  ]
+
+});
+
+
+// Export biomass differences
+
+Export.table.toDrive({
+
+  collection: ee.FeatureCollection([
+
+    difference2019,
+
+    difference2024
+
+  ]),
+
+  description: 'Tapajos_GEDI_Biomass_Differences',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+
+    'year',
+
+    'mean_difference_Mg_ha',
+
+    'mean_difference_percent',
+
+    'median_difference_Mg_ha',
+
+    'median_difference_percent'
+
+  ]
+
+});
+
+
+print('Annual GEDI comparison complete.');
+
+print('CSV exports available in Tasks.');
+
+
+// =====================================================
+// END OF SECTION 16
+// =====================================================
+
+// =====================================================
+// 17. GEDI SPATIAL SAMPLING AND FOREST-EDGE ASSESSMENT
+// =====================================================
+
+
+// =====================================================
+// 17.1 INITIAL SETTINGS
+// =====================================================
+
+// Use a consistent pre-fire agricultural baseline
+
+var edgeYear = 2015;
+
+// Distance raster resolution in metres
+
+var distanceScale = 30;
+
+// Search radius in pixels
+// 512 pixels = 15,360 metres
+
+var searchPixels = 512;
+
+// Include surrounding agricultural land
+
+var searchArea = area.buffer(16000, 10);
+
+
+// =====================================================
+// 17.2 EXTRACT AGRICULTURAL LAND
+// =====================================================
+
+// Select 2015 MapBiomas classification
+
+var baselineLand = land
+
+  .select('classification_' + edgeYear)
+
+  .clip(searchArea);
+
+
+// MapBiomas agricultural classes
+// Includes pasture, temporary crops,
+// perennial crops and agricultural mosaics.
+// Excludes planted forest.
+
+var agriculturalClasses = [
+
+  15,  // Pasture
+
+  18,  // Agriculture
+
+  19,  // Temporary crops
+
+  20,  // Sugar cane
+
+  21,  // Mosaic of uses
+
+  35,  // Oil palm
+
+  36,  // Perennial crops
+
+  39,  // Soybean
+
+  40,  // Rice
+
+  41,  // Other temporary crops
+
+  46,  // Coffee
+
+  47,  // Citrus
+
+  48,  // Other perennial crops
+
+  62   // Cotton
+
+];
+
+
+// Convert agricultural classes to binary values
+
+var agriculturalValues = agriculturalClasses.map(
+
+  function(code) {
+
+    return 1;
+
+  }
+
+);
+
+
+var agriculture = baselineLand
+
+  .remap(
+
+    agriculturalClasses,
+
+    agriculturalValues,
+
+    0
+
+  )
+
+  .rename('agriculture')
+
+  .unmask(0)
+
+  .reproject({
+
+    crs: grid,
+
+    scale: distanceScale
+
+  });
+
+
+// Display agricultural land
+
+Map.addLayer(
+
+  agriculture.selfMask(),
+
+  {
+
+    palette: ['FFD700']
+
+  },
+
+  'Agricultural land 2015',
+
+  false
+
+);
+
+
+// =====================================================
+// 17.3 CALCULATE DISTANCE TO AGRICULTURAL LAND
+// =====================================================
+
+// Calculate Euclidean distance in metres
+
+var agricultureDistance = agriculture
+
+  .fastDistanceTransform(
+
+    searchPixels,
+
+    'pixels',
+
+    'squared_euclidean'
+
+  )
+
+  .sqrt()
+
+  .multiply(distanceScale)
+
+  .reproject({
+
+    crs: grid,
+
+    scale: distanceScale
+
+  })
+
+  .rename('distance_m')
+
+  .clip(area);
+
+
+// Exclude distances reaching the search limit
+
+agricultureDistance = agricultureDistance
+
+  .updateMask(
+
+    agricultureDistance.lt(
+
+      searchPixels * distanceScale
+
+    )
+
+  );
+
+
+// Display continuous distance raster
+
+Map.addLayer(
+
+  agricultureDistance,
+
+  {
+
+    min: 0,
+
+    max: 5000,
+
+    palette: [
+
+      'd73027',
+
+      'fc8d59',
+
+      'fee08b',
+
+      'd9ef8b',
+
+      '91cf60',
+
+      '1a9850'
+
+    ]
+
+  },
+
+  'Distance to agriculture (metres)',
+
+  false
+
+);
+
+
+// =====================================================
+// 17.4 CREATE DISTANCE BANDS
+// =====================================================
+
+// Class 1 = 0–<500 m
+// Class 2 = 500–<1000 m
+// Class 3 = 1000–<2000 m
+// Class 4 = 2000 m and above
+
+var distanceBands = agricultureDistance
+
+  .multiply(0)
+
+  .add(1)
+
+  .where(
+
+    agricultureDistance.gte(500),
+
+    2
+
+  )
+
+  .where(
+
+    agricultureDistance.gte(1000),
+
+    3
+
+  )
+
+  .where(
+
+    agricultureDistance.gte(2000),
+
+    4
+
+  )
+
+  .toInt()
+
+  .rename('distance_band');
+
+
+// Display classified distance bands
+
+Map.addLayer(
+
+  distanceBands,
+
+  {
+
+    min: 1,
+
+    max: 4,
+
+    palette: [
+
+      'd73027',
+
+      'fc8d59',
+
+      '91cf60',
+
+      '1a9850'
+
+    ]
+
+  },
+
+  'Agricultural distance bands',
+
+  false
+
+);
+
+
+// =====================================================
+// 17.5 EXTRACT INDIVIDUAL GEDI SAMPLED LOCATIONS
+// =====================================================
+
+function extractGEDILocations(
+
+  year,
+
+  mask,
+
+  region,
+
+  groupName
+
+) {
+
+  // Select quality-filtered GEDI imagery
+
+  var annualCollection = gedi.filterDate(
+
+    ee.Date.fromYMD(year, 1, 1),
+
+    ee.Date.fromYMD(year + 1, 1, 1)
+
+  );
+
+
+  // Annual median biomass at each sampled location
+
+  var annualBiomassImage = annualCollection
+
+    .select('agbd')
+
+    .median()
+
+    .rename('AGBD');
+
+
+  // Annual median prediction standard error
+
+  var annualErrorImage = annualCollection
+
+    .select('agbd_se')
+
+    .median()
+
+    .rename('AGBD_SE');
+
+
+  // Count monthly observations per location
+
+  var annualObservationCount = annualCollection
+
+    .select('agbd')
+
+    .count()
+
+    .rename('observation_count');
+
+
+  // Combine biomass, distance and coordinates
+
+  var combinedImage = annualBiomassImage
+
+    .addBands(annualErrorImage)
+
+    .addBands(annualObservationCount)
+
+    .addBands(agricultureDistance)
+
+    .addBands(distanceBands)
+
+    .addBands(ee.Image.pixelLonLat())
+
+    .updateMask(mask)
+
+    .clip(region);
+
+
+  // Sample valid GEDI raster locations
+
+  var points = combinedImage.sample({
+
+    region: region,
+
+    projection: gediProjection,
+
+    geometries: true,
+
+    dropNulls: true,
+
+    tileScale: 4
+
+  });
+
+
+  // Add forest group and observation year
+
+  points = points.map(function(feature) {
+
+    return feature.set({
+
+      year: year,
+
+      forest_group: groupName
+
+    });
+
+  });
+
+  return points;
+
+}
+
+
+// =====================================================
+// 17.6 EXTRACT ALL FOUR OBSERVATION GROUPS
+// =====================================================
+
+var burnedPoints2019 = extractGEDILocations(
+
+  2019,
+
+  burn,
+
+  study,
+
+  'Burned'
+
+);
+
+
+var referencePoints2019 = extractGEDILocations(
+
+  2019,
+
+  ref,
+
+  reference,
+
+  'Reference'
+
+);
+
+
+var burnedPoints2024 = extractGEDILocations(
+
+  2024,
+
+  burn,
+
+  study,
+
+  'Burned'
+
+);
+
+
+var referencePoints2024 = extractGEDILocations(
+
+  2024,
+
+  ref,
+
+  reference,
+
+  'Reference'
+
+);
+
+
+// Combine all sampled locations
+
+var allGEDIPoints = burnedPoints2019
+
+  .merge(referencePoints2019)
+
+  .merge(burnedPoints2024)
+
+  .merge(referencePoints2024);
+
+
+print('====================================');
+
+print('SECTION 17 – SPATIAL ASSESSMENT');
+
+print('====================================');
+
+print(
+
+  'Total extracted GEDI locations',
+
+  allGEDIPoints.size()
+
+);
+
+
+// =====================================================
+// 17.7 CALCULATE DISTANCE STATISTICS
+// =====================================================
+
+function distanceStatistics(points, label) {
+
+  var distanceStats = points.reduceColumns({
+
+    reducer: ee.Reducer.mean()
+
+      .combine({
+
+        reducer2: ee.Reducer.median(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.minMax(),
+
+        sharedInputs: true
+
+      })
+
+      .combine({
+
+        reducer2: ee.Reducer.stdDev(),
+
+        sharedInputs: true
+
+      }),
+
+    selectors: ['distance_m']
+
+  });
+
+
+  print(
+
+    label,
+
+    ee.Dictionary({
+
+      sampled_locations: points.size(),
+
+      mean_distance_m:
+        distanceStats.get('mean'),
+
+      median_distance_m:
+        distanceStats.get('median'),
+
+      minimum_distance_m:
+        distanceStats.get('min'),
+
+      maximum_distance_m:
+        distanceStats.get('max'),
+
+      standard_deviation_m:
+        distanceStats.get('stdDev'),
+
+      distance_band_counts:
+        points.aggregate_histogram('distance_band')
+
+    })
+
+  );
+
+}
+
+
+// Print results for each forest group
+
+distanceStatistics(
+
+  burnedPoints2019,
+
+  '2019 BURNED DISTANCE RESULTS'
+
+);
+
+
+distanceStatistics(
+
+  referencePoints2019,
+
+  '2019 REFERENCE DISTANCE RESULTS'
+
+);
+
+
+distanceStatistics(
+
+  burnedPoints2024,
+
+  '2024 BURNED DISTANCE RESULTS'
+
+);
+
+
+distanceStatistics(
+
+  referencePoints2024,
+
+  '2024 REFERENCE DISTANCE RESULTS'
+
+);
+
+
+// =====================================================
+// 17.8 BIOMASS STATISTICS BY DISTANCE BAND
+// =====================================================
+
+var bandLabels = [
+
+  '0–<500 m',
+
+  '500–<1000 m',
+
+  '1000–<2000 m',
+
+  '2000 m and above'
+
+];
+
+
+function summariseBands(points, year, groupName) {
+
+  var results = [];
+
+  [1, 2, 3, 4].forEach(function(band) {
+
+    var subset = points.filter(
+
+      ee.Filter.eq('distance_band', band)
+
+    );
+
+    var sampleSize = subset.size();
+
+
+    // Calculate mean biomass
+
+    var meanBiomass = ee.Algorithms.If(
+
+      sampleSize.gt(0),
+
+      subset.aggregate_mean('AGBD'),
+
+      null
+
+    );
+
+
+    // Calculate median biomass
+
+    var medianBiomass = ee.Algorithms.If(
+
+      sampleSize.gt(0),
+
+      subset.reduceColumns({
+
+        reducer: ee.Reducer.median(),
+
+        selectors: ['AGBD']
+
+      }).get('median'),
+
+      null
+
+    );
+
+
+    // Calculate mean distance
+
+    var meanDistance = ee.Algorithms.If(
+
+      sampleSize.gt(0),
+
+      subset.aggregate_mean('distance_m'),
+
+      null
+
+    );
+
+
+    results.push(
+
+      ee.Feature(null, {
+
+        year: year,
+
+        forest_group: groupName,
+
+        distance_band: band,
+
+        distance_label: bandLabels[band - 1],
+
+        sampled_locations: sampleSize,
+
+        mean_distance_m: meanDistance,
+
+        mean_AGBD: meanBiomass,
+
+        median_AGBD: medianBiomass
+
+      })
+
+    );
+
+  });
+
+  return ee.FeatureCollection(results);
+
+}
+
+
+// Calculate statistics for all groups
+
+var distanceSummary = summariseBands(
+
+  burnedPoints2019,
+
+  2019,
+
+  'Burned'
+
+)
+
+.merge(
+
+  summariseBands(
+
+    referencePoints2019,
+
+    2019,
+
+    'Reference'
+
+  )
+
+)
+
+.merge(
+
+  summariseBands(
+
+    burnedPoints2024,
+
+    2024,
+
+    'Burned'
+
+  )
+
+)
+
+.merge(
+
+  summariseBands(
+
+    referencePoints2024,
+
+    2024,
+
+    'Reference'
+
+  )
+
+);
+
+
+print(
+
+  'BIOMASS BY DISTANCE BAND',
+
+  distanceSummary
+
+);
+
+
+// =====================================================
+// 17.9 DISPLAY SAMPLING LOCATIONS
+// =====================================================
+
+Map.addLayer(
+
+  burnedPoints2019.style({
+
+    color: 'FF5500',
+
+    pointSize: 3
+
+  }),
+
+  {},
+
+  '2019 burned sampled points',
+
+  false
+
+);
+
+
+Map.addLayer(
+
+  referencePoints2019.style({
+
+    color: '00FFFF',
+
+    pointSize: 3
+
+  }),
+
+  {},
+
+  '2019 reference sampled points',
+
+  false
+
+);
+
+
+Map.addLayer(
+
+  burnedPoints2024.style({
+
+    color: 'FF5500',
+
+    pointSize: 3
+
+  }),
+
+  {},
+
+  '2024 burned sampled points',
+
+  false
+
+);
+
+
+Map.addLayer(
+
+  referencePoints2024.style({
+
+    color: '00FFFF',
+
+    pointSize: 3
+
+  }),
+
+  {},
+
+  '2024 reference sampled points',
+
+  false
+
+);
+
+
+// =====================================================
+// 17.10 CREATE BIOMASS–DISTANCE SCATTERPLOTS
+// =====================================================
+
+function distanceChart(year) {
+
+  var selectedPoints = allGEDIPoints.filter(
+
+    ee.Filter.eq('year', year)
+
+  );
+
+  var chart = ui.Chart.feature.groups(
+
+    selectedPoints,
+
+    'distance_m',
+
+    'AGBD',
+
+    'forest_group'
+
+  )
+
+  .setChartType('ScatterChart')
+
+  .setOptions({
+
+    title: 'Biomass and agricultural proximity ' + year,
+
+    hAxis: {
+
+      title: 'Distance to agriculture (m)',
+
+      minValue: 0
+
+    },
+
+    vAxis: {
+
+      title: 'Aboveground biomass density (Mg/ha)',
+
+      minValue: 0
+
+    },
+
+    pointSize: 3,
+
+    colors: [
+
+      '#E66101',
+
+      '#018571'
+
+    ],
+
+    legend: {
+
+      position: 'bottom'
+
+    }
+
+  });
+
+  print(chart);
+
+}
+
+
+distanceChart(2019);
+
+distanceChart(2024);
+
+
+// =====================================================
+// 17.11 EXPORT INDIVIDUAL GEDI LOCATIONS
+// =====================================================
+
+Export.table.toDrive({
+
+  collection: allGEDIPoints,
+
+  description: 'Tapajos_GEDI_Sampling_Locations',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+
+    'year',
+
+    'forest_group',
+
+    'longitude',
+
+    'latitude',
+
+    'AGBD',
+
+    'AGBD_SE',
+
+    'observation_count',
+
+    'distance_m',
+
+    'distance_band'
+
+  ]
+
+});
+
+
+// Export spatial locations for QGIS
+
+Export.table.toDrive({
+
+  collection: allGEDIPoints,
+
+  description: 'Tapajos_GEDI_Points',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'GeoJSON'
+
+});
+
+
+// =====================================================
+// 17.12 EXPORT DISTANCE BAND STATISTICS
+// =====================================================
+
+Export.table.toDrive({
+
+  collection: distanceSummary,
+
+  description: 'Tapajos_GEDI_Distance_Statistics',
+
+  folder: 'Tapajos',
+
+  fileFormat: 'CSV',
+
+  selectors: [
+
+    'year',
+
+    'forest_group',
+
+    'distance_band',
+
+    'distance_label',
+
+    'sampled_locations',
+
+    'mean_distance_m',
+
+    'mean_AGBD',
+
+    'median_AGBD'
+
+  ]
+
+});
+
+
+// =====================================================
+// 17.13 EXPORT AGRICULTURAL DISTANCE RASTER
+// =====================================================
+
+Export.image.toDrive({
+
+  image: agricultureDistance
+
+    .toFloat()
+
+    .unmask(-9999, false),
+
+  description: 'Tapajos_Distance_to_Agriculture',
+
+  folder: 'Tapajos',
+
+  region: area,
+
+  crs: grid,
+
+  crsTransform: [
+
+    30, 0, 0,
+
+    0, -30, 10000000
+
+  ],
+
+  fileFormat: 'GeoTIFF',
+
+  formatOptions: {
+
+    noData: -9999
+
+  },
+
+  maxPixels: 1e8
+
+});
+
+
+print('Section 17 processing configured.');
+
+print('Distance assessment exports available in Tasks.');
+
+
+// =====================================================
+// END OF SECTION 17
+// =====================================================
