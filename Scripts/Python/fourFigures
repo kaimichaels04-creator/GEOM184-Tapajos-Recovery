@@ -1,0 +1,140 @@
+"""GEOM184 Tapajos: report figures from the GEE CSV exports (no GEDI).
+Set DATA_FOLDER below if needed, then press F5 in Spyder."""
+from pathlib import Path
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# Folder holding the CSVs. Leave as "" to search the script's own folder,
+# or paste the full path between the quotes, e.g. r"C:\Users\name\Downloads"
+DATA_FOLDER = r""
+
+if DATA_FOLDER:
+    ROOT = Path(DATA_FOLDER)
+else:
+    try:
+        ROOT = Path(__file__).resolve().parent
+    except NameError:
+        ROOT = Path.cwd()
+
+# Also looks in subfolders, such as an unzipped download
+found = sorted(ROOT.rglob("Tapajos_Landsat_Annual_Statistics*.csv"))
+if not found:
+    raise FileNotFoundError(f"No Landsat CSV in {ROOT}. Set DATA_FOLDER.")
+DATA = found[0].parent
+OUT = DATA / "figures"
+OUT.mkdir(exist_ok=True)
+
+INDICES = ["NDVI", "NBR", "EVI"]
+GROUPS = ["Burned", "Reference"]
+COLOURS = {"Burned": "#BA3B2D", "Reference": "#2D55BA"}  # coverage figure
+# Figure 1: one colour theme per index (dark = burned, light = reference)
+THEMES = {
+    "NBR":  {"Burned": "#B2182B", "Reference": "#F98E2B"},  # orange-red
+    "NDVI": {"Burned": "#00521F", "Reference": "#66B84A"},  # green
+    "EVI":  {"Burned": "#015C63", "Reference": "#2BB5A8"},  # blue-green
+}
+STYLES = {"Burned": "o-", "Reference": "s--"}
+
+# Very faint gridlines on every graph, drawn behind the data
+plt.rcParams.update({"axes.grid": True, "axes.axisbelow": True,
+                     "grid.color": "#000000", "grid.alpha": 0.1,
+                     "grid.linewidth": 0.6})
+
+annual = pd.read_csv(found[0])
+wide = annual.pivot(index="year", columns="forest_group")
+sensors = pd.read_csv(DATA / "Tapajos_Sentinel_Landsat_Comparison.csv")
+sensors = sensors.set_index(["year", "forest_group"])
+
+
+def time_series(ax, index):
+    """Annual means with the spread between pixels (1 standard deviation)."""
+    for g in GROUPS:
+        mean = wide[(f"{index}_mean", g)]
+        sd = wide[(f"{index}_stdDev", g)]
+        colour = THEMES[index][g]
+        ax.plot(mean.index, mean, STYLES[g], color=colour, label=g)
+        ax.fill_between(mean.index, mean - sd, mean + sd,
+                        color=colour, alpha=0.15, lw=0)
+    ax.set_ylabel(index)
+    format_years(ax)
+
+
+def format_years(ax):
+    ax.set_xticks(wide.index)
+    ax.set_xlabel("Year")
+    ax.tick_params(axis="x", rotation=60)
+
+
+def finish(fig, name):
+    fig.tight_layout()
+    fig.savefig(OUT / f"{name}.png", dpi=300, bbox_inches="tight")
+
+
+# Figure 1: fire impact and recovery (NBR, NDVI, EVI)
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.2), sharey=True)
+for ax, index, letter in zip(axes, ["NBR", "NDVI", "EVI"], "abc"):
+    time_series(ax, index)
+    ax.set_title(f"({letter}) {index}", loc="left")
+    ax.legend(loc="lower right")
+    ax.set_ylabel("")
+    ax.tick_params(axis="y", labelleft=True)  # tick numbers on every panel
+axes[0].set_ylim(0.35, 0.95)  # one scale shared by all three panels
+axes[0].set_ylabel("Index value")
+finish(fig, "fig1_nbr_ndvi_evi")
+
+# Figure 2: reference-adjusted recovery
+# (burned - reference) each year, minus the mean 2014-2015 difference
+fig, ax = plt.subplots(figsize=(8, 4.2))
+for index, marker, colour in [("NBR", "o", THEMES["NBR"]["Burned"]),
+                              ("NDVI", "s", THEMES["NDVI"]["Reference"]),
+                              ("EVI", "^", THEMES["EVI"]["Burned"])]:
+    diff = (wide[(f"{index}_mean", "Burned")]
+            - wide[(f"{index}_mean", "Reference")])
+    change = diff - diff.loc[[2014, 2015]].mean()
+    ax.plot(change.index, change, marker=marker, color=colour, label=index)
+ax.axhline(0, color="black", lw=1, label="Pre-fire relative condition")
+ax.set_ylabel("Reference-adjusted change\n(index units)")
+format_years(ax)
+ax.axvspan(2020.5, 2021.5, color="grey", alpha=0.15, lw=0,
+           label="2021: very low data coverage")
+ax.legend(loc="lower right")
+finish(fig, "fig2_reference_adjusted_recovery")
+
+# Sensitivity check: 2014-2015 baseline vs 2015 only
+rows = {}
+for index in ["NBR", "NDVI", "EVI"]:
+    diff = wide[(f"{index}_mean", "Burned")] - wide[(f"{index}_mean", "Reference")]
+    rows[f"{index} 2014-15"] = diff - diff.loc[[2014, 2015]].mean()
+    rows[f"{index} 2015"] = diff - diff.loc[2015]
+sensitivity = pd.DataFrame(rows)
+sensitivity.round(4).to_csv(OUT / "baseline_sensitivity.csv")
+print(sensitivity.round(3).to_string())
+
+# Figure 3: do Landsat and Sentinel-2 agree?
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), sharey=True)
+for ax, year, letter in zip(axes, [2019, 2024], "ab"):
+    table = pd.DataFrame({
+        name: [sensors.loc[(year, "Burned"), f"{code}_{i}"]
+               - sensors.loc[(year, "Reference"), f"{code}_{i}"]
+               for i in INDICES]
+        for name, code in [("Landsat 8", "L8"), ("Sentinel-2", "S2")]
+    }, index=INDICES)
+    table.plot.bar(ax=ax, rot=0, color=["#3DA166", "#3D6FA1"],
+                   legend=year == 2019)
+    ax.axhline(0, color="black", lw=0.8)
+    ax.set_xlabel("Spectral index")
+    ax.set_title(f"({letter}) {year}", loc="left")
+axes[0].set_ylabel("Burned − reference")
+finish(fig, "fig3_sensor_check")
+
+# Figure 4 (optional): how reliable is each year?
+fig, ax = plt.subplots(figsize=(7.5, 3.8))
+wide["coverage_3_percent"][GROUPS].plot.bar(
+    ax=ax, rot=45, color=[COLOURS[g] for g in GROUPS])
+ax.set(xlabel="Year", ylim=(0, 115),
+       ylabel="Pixels with at least 3 clear dates (%)")
+ax.legend(GROUPS, ncol=2, loc="upper left")
+finish(fig, "fig4_data_coverage")
+
+# %%
+plt.show()
